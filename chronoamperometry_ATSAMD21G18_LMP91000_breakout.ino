@@ -7,57 +7,94 @@
 #define SerialDebugger Serial
 #endif
 
-LMP91000 pStat = LMP91000();
-int16_t opVolt = 3300; //milliVolts if working with a 3.3V device
-uint8_t resolution = 10; //10-bits
+//LMP91000 pStat = LMP91000();
+//int16_t opVolt = 3300; //milliVolts if working with a 3.3V device
+//uint8_t resolution = 10; //10-bits
 
+// =========================
+// === CONFIGURATION ===
+// =========================
+
+// --- System Settings ---
+const int16_t OP_VOLTAGE_MV = 3300;        // Operating voltage in millivolts
+const uint8_t ADC_RESOLUTION_BITS = 10;    // ADC resolution (bits)
+const uint32_t SERIAL_BAUD_RATE = 115200;  // Baud rate for serial communication
+const uint16_t STARTUP_DELAY_MS = 2000;    // Delay after startup
+const uint16_t STANDBY_DELAY_MS = 1000;    // Delay after standby
+
+// --- runAmp Parameters ---
+const uint8_t DEFAULT_USER_GAIN = 2;       // TIA gain setting (2 → 35 kΩ)
+const int16_t DEFAULT_PRE_STEP_V = 0;      // Initial voltage step
+const uint32_t DEFAULT_QUIET_TIME_MS = 5000;
+const int16_t DEFAULT_V1_MV = 100;
+const uint32_t DEFAULT_T1_MS = 5000;
+const int16_t DEFAULT_V2_MV = 200;
+const uint32_t DEFAULT_T2_MS = 5000;
+const uint16_t DEFAULT_SAMPLES = 5;
+const uint8_t DEFAULT_RANGE_EXP = 6;       // Current range exponent (e.g., 6 = microamps)
+
+// --- TIA Range Reference ---
+// range = 12 → picoamperes
+// range = 9  → nanoamperes
+// range = 6  → microamperes
+// range = 3  → milliamperes
+
+// =========================
+// === GLOBAL OBJECTS ===
+// =========================
+LMP91000 pStat = LMP91000();
+
+// ====================================================
+// === MAIN SETUP =====================================
+// ====================================================
 void setup() {
-    SerialDebugger.begin(115200);
-    while (!SerialDebugger);  // Wait for serial connection
-    delay(2000); // Additional delay for stability
-    
+    SerialDebugger.begin(SERIAL_BAUD_RATE);
+    while (!SerialDebugger);
+    delay(STARTUP_DELAY_MS);
+
     SerialDebugger.println("setup() started");
     Wire.begin();
-    pStat.standby(); // Triggers the write to Register 0x12 MODECN
-    delay(1000);
+    pStat.standby();
+    delay(STANDBY_DELAY_MS);
+
     SerialDebugger.println("Calling runAmp()...");
-    //runAmp(2, 0, 5000, 66, 5000, 250, 5000, 80, 6);
-    runAmp(2, 0, 5000, 100, 5000, 200, 5000, 5, 6);
+    runAmp(DEFAULT_USER_GAIN, DEFAULT_PRE_STEP_V, DEFAULT_QUIET_TIME_MS,
+           DEFAULT_V1_MV, DEFAULT_T1_MS, DEFAULT_V2_MV,
+           DEFAULT_T2_MS, DEFAULT_SAMPLES, DEFAULT_RANGE_EXP);
     SerialDebugger.println("runAmp() finished");
 }
+
 
 void loop() {
 }
 
-//range = 12 is picoamperes
-//range = 9 is nanoamperes
-//range = 6 is microamperes
-//range = 3 is milliamperes
+// ====================================================
+// === FUNCTION DEFINITIONS ===========================
+// ====================================================
+
 void runAmp(uint8_t user_gain, int16_t pre_stepV, uint32_t quietTime, int16_t v1,
             uint32_t t1, int16_t v2, uint32_t t2, uint16_t samples, uint8_t range) {
     
     SerialDebugger.println("runAmp() started");
     
+    // --- Configure LMP91000 ---
     pStat.disableFET();
-    pStat.setGain(user_gain);    // Gain = 2 → 35 kΩ. This is the gain in the TIA. This might change 
-    pStat.setRLoad(0);           // Rload = 100 Ω. This is the internal resistor between WE and TIA input.
-    pStat.setIntRefSource();
-    pStat.setIntZ(1);            // 50% Vref
-    //pStat.setTwoLead();
-    pStat.setThreeLead();       
-    pStat.setBias(0);
+    pStat.setGain(user_gain);      // Set TIA gain
+    pStat.setRLoad(0);             // Set Rload = 100 Ω
+    pStat.setIntRefSource();       // Use internal reference
+    pStat.setIntZ(1);              // Set internal zero to 50% Vref
+    pStat.setThreeLead();          // Use 3-electrode configuration
+    pStat.setBias(0);              // Initialize bias to 0
     
-    //SerialDebugger.print("Voltage(mV),Time(ms),RawADC,TIA_Voltage(V),Current(uA)");
-    //SerialDebugger.print("Voltage(mV),RawADC,TIA_Voltage(V),Current(uA)");
-    SerialDebugger.print("Voltage(mV),Current(uA)");
-    SerialDebugger.println(); //
-    //SerialDebugger.println(",ManualCurrent(uA)");
+    SerialDebugger.println("Voltage(mV),Current(uA)");
     
-    int16_t voltageArray[3] = {pre_stepV, v1, v2};
-    uint32_t timeArray[3] = {quietTime, t1, t2};
+    // --- Prepare voltage and time sequences ---
+    int16_t voltageArray[3] = { pre_stepV, v1, v2 };
+    uint32_t timeArray[3]   = { quietTime, t1, t2 };
     
+    // --- Loop through each voltage step ---
     for (uint8_t i = 0; i < 3; i++) {
-        uint32_t fs = timeArray[i] / samples;
+        uint32_t fs = timeArray[i] / samples;   // Sampling interval
         voltageArray[i] = determineLMP91000Bias(voltageArray[i]);
         
         if (voltageArray[i] < 0) pStat.setNegBias();
@@ -66,49 +103,42 @@ void runAmp(uint8_t user_gain, int16_t pre_stepV, uint32_t quietTime, int16_t v1
         unsigned long startTime = millis();
         pStat.setBias(abs(voltageArray[i]));
         
+        // --- Sampling loop ---
         while (millis() - startTime < timeArray[i]) {
             uint16_t rawADC = pStat.getOutput(A3); 
-            //uint16_t rawADC = pStat.getOutput(A2);
-            float tiaVoltage = (rawADC / 1023.0) * (opVolt / 1000.0);
-            int16_t appliedVoltage = (uint16_t)(opVolt * TIA_BIAS[abs(voltageArray[i])] * (voltageArray[i] / abs(voltageArray[i])));
-            float manualCurrent = (tiaVoltage / 35.0) * 1000.0; // µA, assuming 35 kΩ
+            float tiaVoltage = (rawADC / 1023.0) * (OP_VOLTAGE_MV / 1000.0);
+            int16_t appliedVoltage = (uint16_t)(OP_VOLTAGE_MV * TIA_BIAS[abs(voltageArray[i])] * (voltageArray[i] / abs(voltageArray[i])));
             
-            SerialDebugger.print(opVolt * TIA_BIAS[abs(voltageArray[i])]);
+            SerialDebugger.print(OP_VOLTAGE_MV * TIA_BIAS[abs(voltageArray[i])]);
             SerialDebugger.print(",");
-            //SerialDebugger.print(rawADC);
-            //SerialDebugger.print(",");
-            //SerialDebugger.print(tiaVoltage, 4);
-            //SerialDebugger.print(",");
-            SerialDebugger.println(pow(10, range) * pStat.getCurrent(rawADC, opVolt / 1000.0, resolution));
+            SerialDebugger.println(pow(10, range) * pStat.getCurrent(rawADC, OP_VOLTAGE_MV / 1000.0, ADC_RESOLUTION_BITS));
             
             delay(fs);
         }
     }
     
-    pStat.setBias(0);
+    pStat.setBias(0); // Reset bias at the end
 }
 
-
 signed char determineLMP91000Bias(int16_t voltage) {
-    //SerialDebugger.print("DEBUG: determineLMP91000Bias() - Input voltage: "); SerialDebugger.println(voltage);
-    signed char polarity = 0;
-    if(voltage < 0) polarity = -1;
-    else polarity = 1;
+    signed char polarity = (voltage < 0) ? -1 : 1;
+    voltage = abs(voltage);
+    
+    if (voltage == 0) return 0;
     
     int16_t v1 = 0;
     int16_t v2 = 0;
-    voltage = abs(voltage);
     
-    if(voltage == 0) return 0;
-    
-    for(int i = 0; i < NUM_TIA_BIAS-1; i++) {
-        v1 = opVolt*TIA_BIAS[i];
-        v2 = opVolt*TIA_BIAS[i+1];
+    for (int i = 0; i < NUM_TIA_BIAS - 1; i++) {
+        v1 = OP_VOLTAGE_MV * TIA_BIAS[i];
+        v2 = OP_VOLTAGE_MV * TIA_BIAS[i + 1];
         
-        if(voltage == v1) return polarity*i;
-        else if(voltage > v1 && voltage < v2) {
-            if(abs(voltage-v1) < abs(voltage-v2)) return polarity*i;
-            else return polarity*(i+1);
+        if (voltage == v1) return polarity * i;
+        else if (voltage > v1 && voltage < v2) {
+            if (abs(voltage - v1) < abs(voltage - v2))
+                return polarity * i;
+            else
+                return polarity * (i + 1);
         }
     }
     return 0;
