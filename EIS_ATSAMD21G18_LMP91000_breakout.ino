@@ -50,6 +50,12 @@ bool hasRun = false;  // Flag to run EIS only once
 uint8_t LMPgain = 5;
 uint8_t bias_setting = 0;
 
+
+const uint16_t FREQ_INIT = 10;       // Start frequency in Hz
+const uint16_t FREQ_END = 10;     // End frequency in Hz
+const uint8_t POINTS_PER_DECADE = 10;  // Number of points per decade
+
+
 void setup() {
   Wire.begin();
   SerialDebugger.begin(115200);
@@ -89,7 +95,10 @@ void loop() {
     SerialDebugger.println(F("LMP gain set."));
 
     SerialDebugger.println(F("Starting EIS loop..."));
-    for (uint16_t freq = 1; freq < 4000; freq *= 2) {
+    //for (uint16_t freq = 1; freq < 4000; freq *= 2) { 
+    for (uint8_t i = 0;; i++) {
+      float freq = FREQ_INIT * pow(10.0, i / (float)POINTS_PER_DECADE);
+      if (freq > FREQ_END) break;
       SerialDebugger.print(F("Frequency: "));
       SerialDebugger.println(freq);
       SerialDebugger.println(F("Voltage (mV), Current (uA)"));
