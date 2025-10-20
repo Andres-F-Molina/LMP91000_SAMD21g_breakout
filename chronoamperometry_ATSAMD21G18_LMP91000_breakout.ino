@@ -7,10 +7,6 @@
 #define SerialDebugger Serial
 #endif
 
-//LMP91000 pStat = LMP91000();
-//int16_t opVolt = 3300; //milliVolts if working with a 3.3V device
-//uint8_t resolution = 10; //10-bits
-
 // =========================
 // === CONFIGURATION ===
 // =========================
@@ -21,6 +17,10 @@ const uint8_t ADC_RESOLUTION_BITS = 10;    // ADC resolution (bits)
 const uint32_t SERIAL_BAUD_RATE = 115200;  // Baud rate for serial communication
 const uint16_t STARTUP_DELAY_MS = 2000;    // Delay after startup
 const uint16_t STANDBY_DELAY_MS = 1000;    // Delay after standby
+
+// --- Hardware Pin Configuration ---
+const uint8_t PIN_TIA_OUTPUT = A3;   // Analog input from potentiostat
+
 
 // --- runAmp Parameters ---
 const uint8_t DEFAULT_USER_GAIN = 2;       // TIA gain setting (2 → 35 kΩ)
@@ -105,7 +105,7 @@ void runAmp(uint8_t user_gain, int16_t pre_stepV, uint32_t quietTime, int16_t v1
         
         // --- Sampling loop ---
         while (millis() - startTime < timeArray[i]) {
-            uint16_t rawADC = pStat.getOutput(A3); 
+            uint16_t rawADC = pStat.getOutput(PIN_TIA_OUTPUT); 
             float tiaVoltage = (rawADC / 1023.0) * (OP_VOLTAGE_MV / 1000.0);
             int16_t appliedVoltage = (uint16_t)(OP_VOLTAGE_MV * TIA_BIAS[abs(voltageArray[i])] * (voltageArray[i] / abs(voltageArray[i])));
             
