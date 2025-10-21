@@ -21,7 +21,6 @@ const uint16_t STANDBY_DELAY_MS = 1000;    // Delay after standby
 // --- Hardware Pin Configuration ---
 const uint8_t PIN_TIA_OUTPUT = A3;   // Analog input from potentiostat
 
-
 // --- runAmp Parameters ---
 const uint8_t DEFAULT_USER_GAIN = 2;       // TIA gain setting (2 → 35 kΩ)
 const int16_t DEFAULT_PRE_STEP_V = 0;      // Initial voltage step
@@ -56,7 +55,6 @@ void setup() {
     Wire.begin();
     pStat.standby();
     delay(STANDBY_DELAY_MS);
-
     SerialDebugger.println("Calling runAmp()...");
     runAmp(DEFAULT_USER_GAIN, DEFAULT_PRE_STEP_V, DEFAULT_QUIET_TIME_MS,
            DEFAULT_V1_MV, DEFAULT_T1_MS, DEFAULT_V2_MV,
@@ -79,7 +77,7 @@ void runAmp(uint8_t user_gain, int16_t pre_stepV, uint32_t quietTime, int16_t v1
     
     // --- Configure LMP91000 ---
     pStat.disableFET();
-    pStat.setGain(user_gain);      // Set TIA gain
+    pStat.setGain(DEFAULT_USER_GAIN);      // Set TIA gain ------ TIA_GAIN[] = {2750,3500,7000,14000,35000,120000,350000};
     pStat.setRLoad(0);             // Set Rload = 100 Ω
     pStat.setIntRefSource();       // Use internal reference
     pStat.setIntZ(1);              // Set internal zero to 50% Vref
@@ -111,7 +109,8 @@ void runAmp(uint8_t user_gain, int16_t pre_stepV, uint32_t quietTime, int16_t v1
             
             SerialDebugger.print(OP_VOLTAGE_MV * TIA_BIAS[abs(voltageArray[i])]);
             SerialDebugger.print(",");
-            SerialDebugger.println(pow(10, range) * pStat.getCurrent(rawADC, OP_VOLTAGE_MV / 1000.0, ADC_RESOLUTION_BITS));
+            //SerialDebugger.println(pow(10, range) * pStat.getCurrent(rawADC, OP_VOLTAGE_MV / 1000.0, ADC_RESOLUTION_BITS));
+            SerialDebugger.println(pow(10, range) * pStat.getCurrentUpdated(rawADC, OP_VOLTAGE_MV / 1000.0, ADC_RESOLUTION_BITS, TIA_GAIN[DEFAULT_USER_GAIN-1]));
             
             delay(fs);
         }
