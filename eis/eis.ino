@@ -1,9 +1,38 @@
 /*
- * EIS.ino - Electrochemical Impedance Spectroscopy using LMP91000 on ATSAMD21
- * Based on 2019 prototypes: fast ADC, voltage error correction, zero crossing.
- * Tested with 200mV bias, 50mV AC, up to 3.5kHz, 10 samples/cycle.
- */
+ * eis.ino - Electrochemical Impedance Spectroscopy with the LMP91000 on ATSAMD21
+ *
+ * Excitation: the SAMD21 DAC (A0) drives the LMP91000 VREF pin, so the sketch selects
+ * the EXTERNAL reference (setExtRefSource). The cell bias is a fixed fraction of VREF
+ * (bias index, e.g. 2% or 4%), so a sine on VREF gives a sine on the cell:
+ *     Vcell(t) = bias% * VREF(t)
+ * while the TIA output is    Vout(t) = zero% * VREF(t) + G * I(t).
+ *
+ * Measurement per frequency (two passes, identical DAC waveform and timing, bias of
+ * opposite sign, b = bias%, z = zero%):
+ *   Pp = z*VREF + G*I(+b),   Pn = z*VREF - G*I(+b)      (phasors of Vout)
+ *   z*VREF = (Pp+Pn)/2,      G*I = (Pp-Pn)/2,   Vcell = b*VREF
+ *   Z = Vcell / I = G * (b/z) * (Pp+Pn)/(Pp-Pn)
+ * The +/- pair cancels DAC gain error, VREF-pin filtering, the zero% feed-through and
+ * the DAC->ADC time skew (which otherwise dominates the phase at high frequency), and
+ * avoids the 0% bias state, which shows a ~+/-2 uA ripple on this board.
+ * Phasors are obtained with a 3-parameter least-squares sine fit (offset, cos, sin) at
+ * the known frequency using the real sample timestamps (replaces zero-crossing timing,
+ * which never fired). RLOAD (10 Ohm, in series with WE) is subtracted from Re(Z).
 
+ * Amplitude: the old code produced ~3 mV at the cell. Now VREF = 2.4 V + 0.30 V*sin
+ * (inside the datasheet 1.5 V..VDD range) with a 24% bias -> 72 mV pk at the cell. If the TIA output clips, the amplitude is
+ * halved and the point is repeated (auto-ranging; needed above the RC corner).
+ *
+ * ADC: GCLK0 = 48 MHz. DIV16 -> 3 MHz exceeds the SAMD21 ADC clock limit (2.1 MHz), so
+ * the fast mode uses DIV32 (1.5 MHz) with a short sampling time (LMP91000 VOUT is a
+ * low-impedance op-amp output). The DAC is refreshed continuously (every loop pass),
+ * not once per ADC sample, so the excitation is a smooth sine rather than a staircase.
+ *
+ * Serial (SerialUSB 115200): prints "READY", waits 10 s for an optional line
+ *   EIS <gainCode> <zeroCode> <biasIdx> <vcenter_mV> <ampMax_mV> <f_start> <f_end> <ppd> <cycles> <raw>
+ * Output: EIS,freq_Hz,Zmag_ohm,phase_deg,Zre_ohm,Zim_ohm,dac_amp_mV,cell_amp_mV,i_amp_uA,n,Ts_us,adc_min,adc_max
+ *         (+ RAW,pass(p|n),freq,i,t_us,dac,adc lines when raw=1)
+ */
 #include <Wire.h>
 #include "LMP91000.h"
 
@@ -15,279 +44,277 @@
 
 LMP91000 pStat = LMP91000();
 
-const uint16_t max_cycles = 5;  // Number of cycles to sample
-const uint16_t samples_per_cycle = 10;  // Samples per cycle
-const uint16_t arr_samples = max_cycles * samples_per_cycle;  // Total samples (50)
-uint16_t arr_cur_index = 0;
-int16_t volts[arr_samples] = {0};
-float amps[arr_samples] = {0};
-unsigned long input_time[arr_samples] = {0};
-unsigned long output_time[arr_samples] = {0};
+const uint8_t dac = A0;     // drives LMP91000 VREF
+const uint8_t MENB = 5;     // LMP91000 MENB (active LOW)
+const uint8_t LMP = A3;     // LMP91000 VOUT
 
-float v1_array[arr_samples] = {0};
-float v2_array[arr_samples] = {0};
-
-const uint16_t opVolt = 3300;  // mV
-const uint8_t adcBits = 12;
-const float v_tolerance = 0.008;
+const float opVolt_mV = 3300.0;
 const uint16_t dacResolution = 1023;
 
-const uint8_t dac = A0;
-const uint8_t MENB = 5;
-const uint8_t LMP = A3;
+// --- Defaults, sized for a 10 kOhm || 0.9 uF dummy cell (corner 17.7 Hz) ---
+uint8_t  LMPgain    = 2;      // gain code 2 -> 3.5 kOhm
+uint8_t  zeroCode   = 1;      // 50% of VREF (room for +/- bias)
+uint8_t  biasIdx    = 13;     // +/-24% of VREF -> 72 mV pk at the cell for 300 mV on VREF
+float    vCenter_mV = 2400;
+float    ampMax_mV  = 300;    // DAC (VREF) amplitude: VREF 2.1..2.7 V (datasheet 1.5 V..VDD)
+float    FREQ_INIT  = 1.0;
+float    FREQ_END   = 500.0;    // 1 kHz rails at 300 mV; use ~50 mV VREF AC above 500 Hz
+uint8_t  POINTS_PER_DECADE = 5;
+uint8_t  CYCLES     = 5;
+bool     dumpRaw    = true;
 
-// Reserved pins (not currently used in this sketch)
-// const uint8_t LMP_C1 = A1;
-// const uint8_t LMP_C2 = A2;
-// const uint8_t anti_aliased = A4;
+const double RLOAD_OHM = 10.0;       // setRLoad(0)
+const uint16_t SPC_TARGET = 40;      // samples per cycle (fewer at high f)
+const uint32_t TS_MIN_US  = 50;      // fastest sample period
+const uint16_t MAX_SAMPLES = 400;
+const uint16_t CLIP_LO = 150, CLIP_HI = 3945;   // keep TIA output >~0.12 V from the rails (linear region)
 
-unsigned long lastTime = 0;
-uint16_t dacVout = 1500;
+uint32_t tbuf[MAX_SAMPLES];
+uint16_t ybuf[MAX_SAMPLES];
+uint16_t dbuf[MAX_SAMPLES];
+int16_t  sineTab[256];
 
-bool saveQueues = true;
-bool hasRun = false;  // Flag to run EIS only once
+struct Phasor { float re, im, off; uint16_t mn, mx; };
 
-uint8_t LMPgain = 5;
-uint8_t bias_setting = 0;
+void initLMP(uint8_t gain) {
+  pStat.setMENB(MENB);
+  pStat.enable();
+  delay(10);
+  pStat.standby();
+  pStat.disableFET();
+  pStat.setGain(gain);
+  pStat.setRLoad(0);          // 10 Ohm (LMP91000 datasheet, TIACN RLOAD = 00)
+  pStat.setExtRefSource();    // A0 DAC drives VREF
+  pStat.setIntZ(zeroCode);
+  pStat.setPosBias();
+  pStat.setBias(0);
+  pStat.setThreeLead();
+}
 
+// Fast ADC for EIS. GCLK0 = 48 MHz: DIV16 = 3 MHz would exceed the 2.1 MHz max.
+void initADC(bool fast) {
+  if (fast) {
+    analogRead(LMP);                                   // let the core set pin mux / MUXPOS
+    ADC->CTRLA.bit.ENABLE = 0; while (ADC->STATUS.bit.SYNCBUSY);
+    ADC->CTRLB.bit.PRESCALER = ADC_CTRLB_PRESCALER_DIV32_Val;   // 1.5 MHz
+    ADC->SAMPCTRL.reg = 4;
+    while (ADC->STATUS.bit.SYNCBUSY);
+    ADC->INPUTCTRL.bit.MUXPOS = g_APinDescription[LMP].ulADCChannelNumber;
+    while (ADC->STATUS.bit.SYNCBUSY);
+    ADC->CTRLA.bit.ENABLE = 1; while (ADC->STATUS.bit.SYNCBUSY);
+    fastRead(); // discard first conversion
+  } else {
+    ADC->CTRLA.bit.ENABLE = 0; while (ADC->STATUS.bit.SYNCBUSY);
+    ADC->CTRLB.bit.PRESCALER = ADC_CTRLB_PRESCALER_DIV512_Val;  // core default
+    ADC->SAMPCTRL.reg = 0x3f;
+    while (ADC->STATUS.bit.SYNCBUSY);
+  }
+}
 
-const uint16_t FREQ_INIT = 1;        // Start frequency in Hz
-const uint16_t FREQ_END = 3500;      // End frequency in Hz (tested up to 3.5 kHz)
-const uint8_t POINTS_PER_DECADE = 10;  // Number of points per decade
+inline uint16_t fastRead() {
+  ADC->SWTRIG.bit.START = 1;
+  while (!ADC->INTFLAG.bit.RESRDY);
+  return ADC->RESULT.reg;
+}
 
+inline void dacWrite(uint16_t code) {
+  DAC->DATA.reg = code & 0x3FF;
+  while (DAC->STATUS.bit.SYNCBUSY);
+}
+
+inline uint16_t mvToDac(float mv) {
+  float c = mv * dacResolution / opVolt_mV;
+  if (c < 0) c = 0; if (c > dacResolution) c = dacResolution;
+  return (uint16_t)(c + 0.5);
+}
+
+// One pass: DAC sine on VREF at freq (float!), sample VOUT, fit phasor.
+uint16_t runEIS(float freq, float amp_mV, int8_t bias, uint32_t &ts_us, Phasor &p) {
+  if (bias < 0) pStat.setNegBias(); else pStat.setPosBias();
+  pStat.setBias(abs(bias));
+  float period_us = 1e6 / freq;
+  ts_us = (uint32_t)(period_us / SPC_TARGET);
+  if (ts_us < TS_MIN_US) ts_us = TS_MIN_US;
+  uint16_t n = (uint16_t)(CYCLES * period_us / ts_us);
+  if (n > MAX_SAMPLES) n = MAX_SAMPLES;
+  // phase accumulator: idx = ((t*K) >> 40), K = f * 2^48 / 1e6 (8-bit table index)
+  uint64_t K = (uint64_t)(freq * 281474976.710656);   // 2^48/1e6
+  uint16_t dc = mvToDac(vCenter_mV);
+  dacWrite(dc);
+  delay(150);                                          // DC settle (tau = RC ~ 9 ms)
+  uint32_t settle = (uint32_t)period_us;              // one extra cycle before recording
+  uint32_t t0 = micros();
+  uint16_t code = dc;
+  // pre-cycle
+  while (micros() - t0 < settle) {
+    uint32_t dt = micros() - t0;
+    uint8_t idx = (uint8_t)(((uint64_t)dt * K) >> 40);
+    dacWrite(mvToDac(vCenter_mV + amp_mV * sineTab[idx] / 32767.0));
+  }
+  t0 += settle;
+  // The DAC is updated as fast as the loop runs (~every 20-40 us), independent of the
+  // ADC sample period, so VREF (and the cell voltage) is a quasi-continuous sine. With a
+  // coarse staircase (one DAC step per ADC sample) the capacitor current flows only in
+  // the step spikes, which a sample taken at the end of each step never sees, so the
+  // phase was wrong at low frequency and erratic at some sample periods.
+  uint16_t i = 0;
+  while (i < n) {
+    uint32_t t = micros();
+    uint32_t dt = t - t0;
+    if (dt >= (uint32_t)i * ts_us) {
+      ybuf[i] = fastRead();
+      tbuf[i] = dt;
+      dbuf[i] = code;
+      i++;
+    }
+    uint8_t idx = (uint8_t)(((uint64_t)(micros() - t0) * K) >> 40);
+    code = mvToDac(vCenter_mV + amp_mV * sineTab[idx] / 32767.0);
+    dacWrite(code);
+  }
+  dacWrite(dc);
+  fitPhasor(freq, n, p);
+  return n;
+}
+
+// 3-parameter LSQ sine fit y = a + b cos(wt) + c sin(wt); phasor = b - j c
+void fitPhasor(float freq, uint16_t n, Phasor &p) {
+  double S[3][3] = {{0}}, B[3] = {0};
+  p.mn = 4095; p.mx = 0;
+  double w = 2 * PI * freq * 1e-6;
+  for (uint16_t i = 0; i < n; i++) {
+    double th = w * tbuf[i];
+    double v[3] = {1.0, cos(th), sin(th)};
+    double y = ybuf[i] * opVolt_mV / 4095.0;
+    if (ybuf[i] < p.mn) p.mn = ybuf[i]; if (ybuf[i] > p.mx) p.mx = ybuf[i];
+    for (int r = 0; r < 3; r++) { B[r] += v[r] * y; for (int c = 0; c < 3; c++) S[r][c] += v[r] * v[c]; }
+  }
+  // Gaussian elimination
+  for (int k = 0; k < 3; k++) {
+    for (int r = k + 1; r < 3; r++) {
+      double f = S[r][k] / S[k][k];
+      for (int c = k; c < 3; c++) S[r][c] -= f * S[k][c];
+      B[r] -= f * B[k];
+    }
+  }
+  double x[3];
+  for (int r = 2; r >= 0; r--) { double s = B[r]; for (int c = r + 1; c < 3; c++) s -= S[r][c] * x[c]; x[r] = s / S[r][r]; }
+  p.off = x[0]; p.re = x[1]; p.im = -x[2];   // mV
+}
+
+void dumpPass(const char *tag, float freq, uint16_t n) {
+  if (!dumpRaw) return;
+  for (uint16_t i = 0; i < n; i++) {
+    SerialDebugger.print("RAW,"); SerialDebugger.print(tag); SerialDebugger.print(",");
+    SerialDebugger.print(freq, 3); SerialDebugger.print(","); SerialDebugger.print(i); SerialDebugger.print(",");
+    SerialDebugger.print(tbuf[i]); SerialDebugger.print(","); SerialDebugger.print(dbuf[i]); SerialDebugger.print(",");
+    SerialDebugger.println(ybuf[i]);
+  }
+}
+
+void measurePoint(float freq) {
+  const double G = TIA_GAIN[LMPgain - 1];    // fixed: was TIA_GAIN[LMPgain] (2x |Z| error)
+  float amp = ampMax_mV;
+  Phasor pp, pn; uint32_t ts; uint16_t n; bool clipped;
+  while (true) {
+    n = runEIS(freq, amp, -(int8_t)biasIdx, ts, pn);
+    bool okn = pn.mn > CLIP_LO && pn.mx < CLIP_HI;
+    if (okn || amp < 25) {
+      dumpPass("n", freq, n);
+      runEIS(freq, amp, biasIdx, ts, pp);
+      clipped = !(okn && pp.mn > CLIP_LO && pp.mx < CLIP_HI);
+      if (!clipped || amp < 25) { dumpPass("p", freq, n); break; }
+    }
+    amp *= 0.5;                                // auto-range on TIA clipping
+  }
+  // Z = G * (b/z) * (Pp+Pn)/(Pp-Pn)
+  double k = G * TIA_BIAS[biasIdx] / TIA_ZERO[zeroCode];
+  double sr = pp.re + pn.re, si = pp.im + pn.im;     // 2*z*VREF
+  double dr = pp.re - pn.re, di = pp.im - pn.im;     // 2*G*I
+  double den = dr * dr + di * di;
+  double zr = k * (sr * dr + si * di) / den, zi = k * (si * dr - sr * di) / den;
+  zr -= RLOAD_OHM;                               // cell impedance only
+  double mag = sqrt(zr * zr + zi * zi), ph = atan2(zi, zr) * 180.0 / PI;
+  double vcell = TIA_BIAS[biasIdx] / TIA_ZERO[zeroCode] * 0.5 * sqrt(sr * sr + si * si);  // mV
+  double iamp = 0.5 * sqrt(den) / G * 1000.0;                                              // uA
+  uint16_t mn = min(pp.mn, pn.mn), mx = max(pp.mx, pn.mx);
+  SerialDebugger.print("EIS,"); SerialDebugger.print(freq, 3); SerialDebugger.print(",");
+  SerialDebugger.print(mag, 2); SerialDebugger.print(","); SerialDebugger.print(ph, 2); SerialDebugger.print(",");
+  SerialDebugger.print(zr, 2); SerialDebugger.print(","); SerialDebugger.print(zi, 2); SerialDebugger.print(",");
+  SerialDebugger.print(amp, 1); SerialDebugger.print(","); SerialDebugger.print(vcell, 3); SerialDebugger.print(",");
+  SerialDebugger.print(iamp, 4); SerialDebugger.print(","); SerialDebugger.print(n); SerialDebugger.print(",");
+  SerialDebugger.print(ts); SerialDebugger.print(","); SerialDebugger.print(mn); SerialDebugger.print(",");
+  SerialDebugger.print(mx); SerialDebugger.println(clipped ? ",CLIPPED" : "");
+}
+
+bool readCommand(uint32_t timeoutMs) {
+  String line = ""; uint32_t t = millis();
+  while (millis() - t < timeoutMs) {
+    while (SerialDebugger.available()) {
+      char c = SerialDebugger.read();
+      if (c == '\n' || c == '\r') {
+        if (line.startsWith("EIS")) {
+          float v[10]; int n = 0; int pos = 3;
+          while (n < 10) {
+            while (pos < (int)line.length() && line[pos] == ' ') pos++;
+            if (pos >= (int)line.length()) break;
+            int e = line.indexOf(' ', pos); if (e < 0) e = line.length();
+            v[n++] = line.substring(pos, e).toFloat(); pos = e;
+          }
+          if (n == 10 && v[0] >= 1 && v[0] <= 7 && v[1] >= 0 && v[1] <= 2 && v[2] >= 1 && v[2] < NUM_TIA_BIAS) {
+            LMPgain = v[0]; zeroCode = v[1]; biasIdx = v[2]; vCenter_mV = v[3]; ampMax_mV = v[4];
+            FREQ_INIT = v[5]; FREQ_END = v[6]; POINTS_PER_DECADE = v[7]; CYCLES = v[8]; dumpRaw = v[9] != 0;
+            return true;
+          }
+          SerialDebugger.println("ERROR,bad EIS command");
+        }
+        line = "";
+      } else line += c;
+    }
+  }
+  return false;
+}
+
+void sweep() {
+  initLMP(LMPgain);
+  uint8_t tia = pStat.read(LMP91000_TIACN_REG), ref = pStat.read(LMP91000_REFCN_REG), mode = pStat.read(LMP91000_MODECN_REG);
+  bool ok = tia == ((LMPgain << 2) | 0) && (ref & 0xE0) == (0x80 | (zeroCode << 5)) && (mode & 7) == 3;
+  SerialDebugger.print("REG,TIACN=0x"); SerialDebugger.print(tia, HEX); SerialDebugger.print(",REFCN=0x");
+  SerialDebugger.print(ref, HEX); SerialDebugger.print(",MODECN=0x"); SerialDebugger.print(mode, HEX);
+  SerialDebugger.println(ok ? ",OK" : ",FAIL");
+  if (!ok) { SerialDebugger.println("ERROR,LMP91000 register readback mismatch"); return; }
+  SerialDebugger.print("CFG,gain_ohm="); SerialDebugger.print(TIA_GAIN[LMPgain - 1], 0);
+  SerialDebugger.print(",zero_pct="); SerialDebugger.print(TIA_ZERO[zeroCode] * 100, 0);
+  SerialDebugger.print(",bias_pct="); SerialDebugger.print(TIA_BIAS[biasIdx] * 100, 0);
+  SerialDebugger.print(",vref_center_mV="); SerialDebugger.print(vCenter_mV, 0);
+  SerialDebugger.print(",dac_amp_max_mV="); SerialDebugger.print(ampMax_mV, 0);
+  SerialDebugger.println(",rload_ohm=10");
+  initADC(true);
+  SerialDebugger.println("EIS,freq_Hz,Zmag_ohm,phase_deg,Zre_ohm,Zim_ohm,dac_amp_mV,cell_amp_mV,i_amp_uA,n,Ts_us,adc_min,adc_max");
+  for (uint16_t i = 0;; i++) {
+    float freq = FREQ_INIT * pow(10.0, i / (float)POINTS_PER_DECADE);
+    if (freq > FREQ_END * 1.0001) break;
+    measurePoint(freq);
+  }
+  initADC(false);
+  pStat.setBias(0);
+  dacWrite(mvToDac(vCenter_mV));
+  SerialDebugger.println("EIS_DONE");
+}
 
 void setup() {
-  Wire.begin();
   SerialDebugger.begin(115200);
   while (!SerialDebugger);
   analogReadResolution(12);
   analogWriteResolution(10);
-  initADC(false);
-
-  pStat.setMENB(MENB);
+  for (int i = 0; i < 256; i++) sineTab[i] = (int16_t)(32767 * sin(2 * PI * i / 256.0));
+  Wire.begin();
+  analogWrite(dac, mvToDac(vCenter_mV));   // VREF must be valid before selecting ext ref
   delay(50);
-  pStat.standby();
-  delay(50);
-  initLMP(0);
-  delay(2000);  // Warm-up
+  SerialDebugger.println("READY");
+  readCommand(10000);
+  sweep();
 }
 
 void loop() {
-  if (!hasRun) {
-    SerialDebugger.println(F("Ready!"));
-    unsigned long startTime = millis();
-    while (!SerialDebugger.available() && (millis() - startTime < 5000)) {
-      ; // Wait up to 5 seconds for input
-    }
-    if (SerialDebugger.available()) {
-      SerialDebugger.print(F("Keypress detected: "));
-      SerialDebugger.println((char)SerialDebugger.read());
-    } else {
-      SerialDebugger.println(F("No input received, continuing anyway..."));
-    }
-
-    SerialDebugger.println(F("Initializing ADC..."));
-    initADC(true);  // Fast mode for EIS
-    SerialDebugger.println(F("ADC initialized."));
-
-    SerialDebugger.println(F("Setting LMP gain..."));
-    LMPgain = 3;  // Example gain
-    SerialDebugger.println(F("LMP gain set."));
-
-    SerialDebugger.println(F("Starting EIS sweep..."));
-    SerialDebugger.println(F("freq_Hz,Zmag_ohm,phase_deg"));
-    
-    for (uint8_t i = 0;; i++) {
-      float freq = FREQ_INIT * pow(10.0, i / (float)POINTS_PER_DECADE);
-      if (freq > FREQ_END) break;
-
-      runEIS(LMPgain, 200, 50, freq, samples_per_cycle, true);  // biasV, acv, freq, samples/cycle
-
-      float mag = calculateMag(50);  // Pass acv for generality
-      float phase = calculatePhase(freq);
-
-      // CSV output: freq_Hz,Zmag_ohm,phase_deg
-      SerialDebugger.print(freq);
-      SerialDebugger.print(",");
-      SerialDebugger.print(mag);
-      SerialDebugger.print(",");
-      SerialDebugger.println(phase);
-    }
-
-    SerialDebugger.println(F("Resetting ADC..."));
-    initADC(false);
-    SerialDebugger.println(F("ADC reset."));
-
-    SerialDebugger.println(F("Setting outputs to zero..."));
-    setOutputsToZero();
-    SerialDebugger.println(F("Outputs set to zero. Measurement complete."));
-
-    hasRun = true;  // Set flag to prevent re-running
-  }
-  // After running once, do nothing (loop forever without repeating)
-}
-
-// Initialize LMP91000
-void initLMP(uint8_t gain) {
-  pStat.setGain(gain);
-  pStat.setRLoad(0);  // 100 Ohm
-  pStat.setIntRefSource();  // Use internal reference as in chrono code
-  pStat.setIntZ(1);  // 50% Vref as in chrono code
-  pStat.setThreeLead();
-  pStat.setBias(0);
-}
-
-// Fast ADC for EIS (modify prescaler for SAMD21)
-void initADC(bool fast) {
-  if (fast) {
-    ADC->CTRLB.bit.PRESCALER = ADC_CTRLB_PRESCALER_DIV16_Val;  // Faster sampling
-  } else {
-    ADC->CTRLB.bit.PRESCALER = ADC_CTRLB_PRESCALER_DIV512_Val;  // Default
-  }
-  while (ADC->STATUS.bit.SYNCBUSY);  // Wait for sync
-}
-
-// Run EIS
-void runEIS(uint8_t lmpGain, int16_t biasV, int16_t acv, uint16_t freq, uint16_t samples_per_cycle, bool setToZero) {
-  pStat.setGain(lmpGain);
-
-  float period_us = 1000000.0 / freq;
-  uint32_t rate_us = period_us / samples_per_cycle;
-
-  arr_cur_index = 0;
-  uint16_t zero_index = 0;
-  uint16_t out_zero_index = 0;
-
-  setVoltage(biasV, acv);  // Choose bias_setting for range
-  setLMPBias(biasV);  // Set bias sign
-  float nominal_dac = (float)biasV / TIA_BIAS[bias_setting];
-  float ac_amp = (float)acv / TIA_BIAS[bias_setting];
-
-  lastTime = micros();
-  for (uint16_t i = 0; i < arr_samples; i++) {
-    float theta = 2 * PI * (i % samples_per_cycle) / (float)samples_per_cycle;
-    float prev_theta = 2 * PI * ((i-1) % samples_per_cycle) / (float)samples_per_cycle;
-
-    uint16_t v_dac = nominal_dac + ac_amp * sin(theta);
-    analogWrite(dac, convertDACVoutToDACVal(v_dac));
-
-    while (micros() - lastTime < rate_us);
-    lastTime = micros();
-
-    uint16_t rawADC = pStat.getOutput(LMP);  // Read from VOUT (LMP = A3)
-    float tiaVoltage = (rawADC / (pow(2, adcBits) - 1.0)) * (opVolt / 1000.0);
-    float current = (tiaVoltage - (opVolt / 1000.0 * 0.5)) / (TIA_GAIN[lmpGain] / 1000000.0);  // Adjusted zero to 50% Vref, current in uA
-
-    int16_t volt = biasV + acv * sin(theta);  // Sinusoidal voltage
-    saveVoltammogram(volt, current, false);  // Save voltage and current (no debug print per sample)
-
-    v1_array[i] = tiaVoltage;
-    v2_array[i] = 0;  // Not using v2 since reading directly from VOUT
-
-    // Input zero crossing (upward)
-    if (sin(prev_theta) < 0 && sin(theta) >= 0) {
-      input_time[zero_index++] = lastTime;
-    }
-
-    // Output current zero crossing (upward)
-    float prev_current = (i > 0) ? amps[i - 1] : current;
-    if (prev_current < 0 && current >= 0) {
-      output_time[out_zero_index++] = lastTime;
-    }
-  }
-
-  if (setToZero) setOutputsToZero();
-}
-
-// Calculate magnitude (|Z| = V_amp / I_amp)
-float calculateMag(int16_t acv) {
-  float max_i = amps[0], min_i = amps[0];
-  for (uint16_t i = 1; i < arr_samples; i++) {
-    if (amps[i] > max_i) max_i = amps[i];
-    if (amps[i] < min_i) min_i = amps[i];
-  }
-  float i_amp = (max_i - min_i) / 2.0;  // uA
-  float v_amp = (float)acv;  // mV
-  return (v_amp / 1000.0) / (i_amp / 1000000.0);  // Ohm
-}
-
-// Calculate phase from zero crossing delta
-float calculatePhase(uint16_t freq) {
-  if (output_time[1] == 0 || input_time[1] == 0) return 0;  // Error
-  float delta_us = output_time[1] - input_time[1];
-  float period_us = 1000000.0 / freq;
-  return (delta_us / period_us) * 360.0;
-}
-
-// Save data
-inline void saveVoltammogram(float voltage, float current, bool debug) {
-  if (saveQueues && arr_cur_index < arr_samples) {
-    volts[arr_cur_index] = (int16_t)voltage;
-    amps[arr_cur_index] = current;
-    arr_cur_index++;
-  }
-  if (debug) {
-    SerialDebugger.print(voltage);
-    SerialDebugger.print(F(","));
-    SerialDebugger.println(current);
-  }
-}
-
-// Set voltage (DC)
-inline void setVoltage(int16_t voltage) {
-  voltage = determineLMP91000Bias(voltage);
-  bias_setting = abs(voltage);
-  setLMPBias(voltage);
-  pStat.setBias(bias_setting);
-}
-
-// Set voltage (with AC range check)
-inline void setVoltage(int16_t voltage, int16_t acv) {
-  voltage = determineLMP91000Bias(voltage);
-  bias_setting = abs(voltage);
-  setLMPBias(voltage);
-  pStat.setBias(bias_setting);
-}
-
-// Convert DAC voltage to value
-inline uint16_t convertDACVoutToDACVal(uint16_t dacVout) {
-  return dacVout * ((float)dacResolution / opVolt);
-}
-
-// Set LMP bias sign
-inline void setLMPBias(int16_t voltage) {
-  signed char sign = voltage / abs(voltage);
-  if (sign < 0) pStat.setNegBias();
-  else if (sign > 0) pStat.setPosBias();
-}
-
-// Set outputs to zero
-void setOutputsToZero() {
-  pStat.setBias(0);
-  analogWrite(dac, 0);
-}
-
-// Determine LMP91000 bias (from chrono code)
-signed char determineLMP91000Bias(int16_t voltage) {
-  signed char polarity = 0;
-  if (voltage < 0) polarity = -1;
-  else polarity = 1;
-
-  int16_t v1 = 0;
-  int16_t v2 = 0;
-  voltage = abs(voltage);
-
-  if (voltage == 0) return 0;
-
-  for (int i = 0; i < NUM_TIA_BIAS - 1; i++) {
-    v1 = opVolt * TIA_BIAS[i];
-    v2 = opVolt * TIA_BIAS[i + 1];
-
-    if (voltage == v1) return polarity * i;
-    else if (voltage > v1 && voltage < v2) {
-      if (abs(voltage - v1) < abs(voltage - v2)) return polarity * i;
-      else return polarity * (i + 1);
-    }
-  }
-  return 0;
+  if (readCommand(1000)) sweep();
 }

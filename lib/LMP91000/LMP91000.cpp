@@ -254,7 +254,7 @@ void LMP91000::setGain(uint8_t user_gain)
 double LMP91000::getGain() const
 {
     if (gain == 0) return gain;
-    else return TIA_GAIN[gain];
+    else return TIA_GAIN[gain-1]; // gain code 1 -> TIA_GAIN[0] = 2.75 kOhm
 }
 
 //void LMP91000::setRLoad(uint8_t load) const
@@ -264,7 +264,7 @@ double LMP91000::getGain() const
 //0 - 00 - 10 Ohm
 //1 - 01 - 33 Ohm
 //2 - 10 - 50 Ohm
-//3 - 11 - 100 Ohm
+//3 - 11 - 100 Ohm   (datasheet TIACN RLOAD: 00=10, 01=33, 10=50, 11=100 Ohm; power-on default 100 Ohm)
 //
 //Sets the internal RLOAD selection resistor. First reads the register to ensure
 //that the other bits are not affected. The 2 LSBs of "load" parameter is
