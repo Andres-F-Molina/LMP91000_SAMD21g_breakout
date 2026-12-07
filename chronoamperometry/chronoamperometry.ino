@@ -13,7 +13,7 @@
 
 // --- System Settings ---
 const int16_t OP_VOLTAGE_MV = 3300;        // Operating voltage in millivolts
-const uint8_t ADC_RESOLUTION_BITS = 10;    // ADC resolution (bits)
+const uint8_t ADC_RESOLUTION_BITS = 12;    // ADC resolution (bits) - SAMD21 supports 12-bit
 const uint32_t SERIAL_BAUD_RATE = 115200;  // Baud rate for serial communication
 const uint16_t STARTUP_DELAY_MS = 2000;    // Delay after startup
 const uint16_t STANDBY_DELAY_MS = 1000;    // Delay after standby
@@ -22,7 +22,7 @@ const uint16_t STANDBY_DELAY_MS = 1000;    // Delay after standby
 const uint8_t PIN_TIA_OUTPUT = A3;   // Analog input from potentiostat
 
 // --- runAmp Parameters ---
-const uint8_t DEFAULT_USER_GAIN = 2;       // TIA gain setting (2 → 35 kΩ)
+const uint8_t DEFAULT_USER_GAIN = 2;       // TIA gain setting (2 → 3.5 kΩ, see TIA_GAIN[1])
 const int16_t DEFAULT_PRE_STEP_V = 0;      // Initial voltage step
 const uint32_t DEFAULT_QUIET_TIME_MS = 5000;
 const int16_t DEFAULT_V1_MV = 100;
@@ -52,6 +52,10 @@ void setup() {
     delay(STARTUP_DELAY_MS);
 
     SerialDebugger.println("setup() started");
+    
+    // Set ADC resolution for SAMD21
+    analogReadResolution(ADC_RESOLUTION_BITS);
+    
     Wire.begin();
     pStat.standby();
     delay(STANDBY_DELAY_MS);
@@ -77,7 +81,7 @@ void runAmp(uint8_t user_gain, int16_t pre_stepV, uint32_t quietTime, int16_t v1
     
     // --- Configure LMP91000 ---
     pStat.disableFET();
-    pStat.setGain(DEFAULT_USER_GAIN);      // Set TIA gain ------ TIA_GAIN[] = {2750,3500,7000,14000,35000,120000,350000};
+    pStat.setGain(DEFAULT_USER_GAIN);      // Set TIA gain ------ TIA_GAIN[] = {2750,3500,7000,14000,35000,120000,350000}; index 2 (array[1]) = 3.5 kΩ
     pStat.setRLoad(0);             // Set Rload = 100 Ω
     pStat.setIntRefSource();       // Use internal reference
     pStat.setIntZ(1);              // Set internal zero to 50% Vref
@@ -104,12 +108,11 @@ void runAmp(uint8_t user_gain, int16_t pre_stepV, uint32_t quietTime, int16_t v1
         // --- Sampling loop ---
         while (millis() - startTime < timeArray[i]) {
             uint16_t rawADC = pStat.getOutput(PIN_TIA_OUTPUT); 
-            float tiaVoltage = (rawADC / 1023.0) * (OP_VOLTAGE_MV / 1000.0);
+            float tiaVoltage = (rawADC / (pow(2, ADC_RESOLUTION_BITS) - 1.0)) * (OP_VOLTAGE_MV / 1000.0);
             int16_t appliedVoltage = (uint16_t)(OP_VOLTAGE_MV * TIA_BIAS[abs(voltageArray[i])] * (voltageArray[i] / abs(voltageArray[i])));
             
             SerialDebugger.print(OP_VOLTAGE_MV * TIA_BIAS[abs(voltageArray[i])]);
             SerialDebugger.print(",");
-            //SerialDebugger.println(pow(10, range) * pStat.getCurrent(rawADC, OP_VOLTAGE_MV / 1000.0, ADC_RESOLUTION_BITS));
             SerialDebugger.println(pow(10, range) * pStat.getCurrentUpdated(rawADC, OP_VOLTAGE_MV / 1000.0, ADC_RESOLUTION_BITS, TIA_GAIN[DEFAULT_USER_GAIN-1]));
             
             delay(fs);

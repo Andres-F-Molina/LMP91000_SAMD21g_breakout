@@ -1,0 +1,59 @@
+name: Arduino Compile
+
+on:
+  push:
+    branches: [ main, showcase-ready ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  compile:
+    runs-on: ubuntu-latest
+    
+    steps:
+    - name: Checkout repository
+      uses: actions/checkout@v4
+    
+    - name: Setup Arduino CLI
+      uses: arduino/setup-arduino-cli@v1
+    
+    - name: Install SAMD core
+      run: |
+        arduino-cli core update-index
+        arduino-cli core install arduino:samd
+    
+    - name: Install SparkFun SAMD core
+      run: |
+        arduino-cli config init
+        arduino-cli config add board_manager.additional_urls https://raw.githubusercontent.com/sparkfun/Arduino_Boards/main/IDE_Board_Manager/package_sparkfun_index.json
+        arduino-cli core update-index
+        arduino-cli core install SparkFun:samd || echo "SparkFun core installation attempted"
+    
+    - name: Create Arduino libraries directory
+      run: mkdir -p $HOME/Arduino/libraries
+    
+    - name: Link vendored LMP91000 library
+      run: ln -s $GITHUB_WORKSPACE/lib/LMP91000 $HOME/Arduino/libraries/LMP91000
+    
+    - name: Verify library installation
+      run: |
+        ls -la $HOME/Arduino/libraries/
+        arduino-cli lib list
+    
+    - name: Compile chronoamperometry sketch (arduino:samd)
+      run: |
+        arduino-cli compile --fqbn arduino:samd:mzero_bl chronoamperometry/chronoamperometry.ino --verbose
+    
+    - name: Compile EIS sketch (arduino:samd)
+      run: |
+        arduino-cli compile --fqbn arduino:samd:mzero_bl eis/eis.ino --verbose
+    
+    - name: Compile chronoamperometry sketch (SparkFun:samd - best effort)
+      run: |
+        arduino-cli compile --fqbn SparkFun:samd:samd21_mini chronoamperometry/chronoamperometry.ino --verbose || echo "SparkFun compilation skipped (core may not be available)"
+      continue-on-error: true
+    
+    - name: Compile EIS sketch (SparkFun:samd - best effort)
+      run: |
+        arduino-cli compile --fqbn SparkFun:samd:samd21_mini eis/eis.ino --verbose || echo "SparkFun compilation skipped (core may not be available)"
+      continue-on-error: true

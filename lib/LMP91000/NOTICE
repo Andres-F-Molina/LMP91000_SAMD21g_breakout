@@ -1,0 +1,19 @@
+NOTICE: Modified Copy of LMP91000 Library
+
+This directory contains a modified copy of the LMP91000 Arduino library
+originally authored by Linnes Lab, Purdue University.
+
+Original Repository: https://github.com/LinnesLab/LMP91000
+Original License: MIT License (see LICENSE.md)
+Original Copyright: Copyright (c) 2016 Linnes Lab, Purdue University
+
+MODIFICATIONS:
+- Added getCurrentUpdated() method to LMP91000 class
+  Declaration added to LMP91000.h (after existing getCurrent overloads)
+  Implementation added to LMP91000.cpp
+
+The modification was made to provide an explicit current calculation method
+with external gain parameter for use in chronoamperometry and EIS applications.
+
+All other files (keywords.txt, library.properties, LICENSE.md) are unmodified
+copies from the upstream repository.

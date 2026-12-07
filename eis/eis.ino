@@ -6,8 +6,6 @@
 
 #include <Wire.h>
 #include "LMP91000.h"
-#include "MemoryFree.h"  // For freeMemory()
-#include "pgmStrToRAM.h"
 
 #if defined(ARDUINO_ARCH_SAMD)
   #define SerialDebugger SerialUSB
@@ -36,10 +34,12 @@ const uint16_t dacResolution = 1023;
 
 const uint8_t dac = A0;
 const uint8_t MENB = 5;
-const uint8_t LMP_C1 = A1;
-const uint8_t LMP_C2 = A2;
 const uint8_t LMP = A3;
-const uint8_t anti_aliased = A4;
+
+// Reserved pins (not currently used in this sketch)
+// const uint8_t LMP_C1 = A1;
+// const uint8_t LMP_C2 = A2;
+// const uint8_t anti_aliased = A4;
 
 unsigned long lastTime = 0;
 uint16_t dacVout = 1500;
@@ -51,8 +51,8 @@ uint8_t LMPgain = 5;
 uint8_t bias_setting = 0;
 
 
-const uint16_t FREQ_INIT = 10;       // Start frequency in Hz
-const uint16_t FREQ_END = 10;     // End frequency in Hz
+const uint16_t FREQ_INIT = 1;        // Start frequency in Hz
+const uint16_t FREQ_END = 3500;      // End frequency in Hz (tested up to 3.5 kHz)
 const uint8_t POINTS_PER_DECADE = 10;  // Number of points per decade
 
 
@@ -94,27 +94,24 @@ void loop() {
     LMPgain = 3;  // Example gain
     SerialDebugger.println(F("LMP gain set."));
 
-    SerialDebugger.println(F("Starting EIS loop..."));
-    //for (uint16_t freq = 1; freq < 4000; freq *= 2) { 
+    SerialDebugger.println(F("Starting EIS sweep..."));
+    SerialDebugger.println(F("freq_Hz,Zmag_ohm,phase_deg"));
+    
     for (uint8_t i = 0;; i++) {
       float freq = FREQ_INIT * pow(10.0, i / (float)POINTS_PER_DECADE);
       if (freq > FREQ_END) break;
-      SerialDebugger.print(F("Frequency: "));
-      SerialDebugger.println(freq);
-      SerialDebugger.println(F("Voltage (mV), Current (uA)"));
 
       runEIS(LMPgain, 200, 50, freq, samples_per_cycle, true);  // biasV, acv, freq, samples/cycle
 
       float mag = calculateMag(50);  // Pass acv for generality
       float phase = calculatePhase(freq);
 
-      SerialDebugger.print(F("Freq: "));
+      // CSV output: freq_Hz,Zmag_ohm,phase_deg
       SerialDebugger.print(freq);
-      SerialDebugger.print(F(", Mag: "));
+      SerialDebugger.print(",");
       SerialDebugger.print(mag);
-      SerialDebugger.print(F(" Ohm, Phase: "));
-      SerialDebugger.print(phase);
-      SerialDebugger.println(F(" degrees"));
+      SerialDebugger.print(",");
+      SerialDebugger.println(phase);
     }
 
     SerialDebugger.println(F("Resetting ADC..."));
@@ -182,7 +179,7 @@ void runEIS(uint8_t lmpGain, int16_t biasV, int16_t acv, uint16_t freq, uint16_t
     float current = (tiaVoltage - (opVolt / 1000.0 * 0.5)) / (TIA_GAIN[lmpGain] / 1000000.0);  // Adjusted zero to 50% Vref, current in uA
 
     int16_t volt = biasV + acv * sin(theta);  // Sinusoidal voltage
-    saveVoltammogram(volt, current, true);  // Print voltage and current
+    saveVoltammogram(volt, current, false);  // Save voltage and current (no debug print per sample)
 
     v1_array[i] = tiaVoltage;
     v2_array[i] = 0;  // Not using v2 since reading directly from VOUT
