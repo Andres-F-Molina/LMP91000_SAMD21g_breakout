@@ -164,18 +164,34 @@ python tools/plot_serial.py --file data.csv --mode eis
 
 ## Example Output
 
+Measured on 2026-12-07 with the LMP91000_SAMD21g breakout and a dummy cell: CE and RE shorted, 10 kΩ ∥ 0.9 µF to WE (τ = 9 ms, corner 17.7 Hz). Raw serial logs, reduced CSVs and the analysis script are in [`docs/bench_2026-12-07/`](docs/bench_2026-12-07/).
+
 ### Chronoamperometry
 
-TODO: Add a photo of the hardware setup and a measured current vs. time trace.
+Settings: internal VREF 3.3 V, TIA 14 kΩ, RLoad 10 Ω, internal zero 50 %, steps 0 / ±1 / ±4 / ±12 / ±24 % (±33…792 mV), 3 s each, 100 ms sampling.
 
-![Hardware setup placeholder](docs/img/TODO_hardware_photo.jpg)
-![Chronoamperometry trace placeholder](docs/img/TODO_chrono_trace.png)
+![Chronoamperometry trace](docs/img/ca_trace.png)
+
+| Bias (mV) | Measured I (µA) | Expected V/(10 kΩ+10 Ω) (µA) | Error |
+|---|---|---|---|
+| +33 | 3.300 | 3.297 | +0.1 % |
+| +132 | 13.266 | 13.187 | +0.6 % |
+| +396 | 39.926 | 39.560 | +0.9 % |
+| +792 | 79.966 | 79.121 | +1.1 % |
+| −132 | −13.268 | −13.187 | +0.6 % |
+| −396 | −39.920 | −39.560 | +0.9 % |
+| −792 | −79.903 | −79.121 | +1.0 % |
+
+A linear fit of I against V gives R = 9.90 kΩ (−1.0 % from the 10 kΩ nominal). The noise is about 15–20 nA rms. The single points at each step edge are the capacitor charging spike.
 
 ### EIS
 
-TODO: Add a measured Bode plot (magnitude and phase vs. frequency).
+Settings: VREF = 2.4 V + 0.30 V·sin from A0, ±24 % bias (72 mV pk at the cell), TIA 3.5 kΩ, RLoad 10 Ω (subtracted), 1–400 Hz at 10 points/decade, 5 cycles per point.
 
-![EIS Bode plot placeholder](docs/img/TODO_eis_bode.png)
+![EIS Bode plot](docs/img/eis_bode.png)
+![EIS Nyquist plot](docs/img/eis_nyquist.png)
+
+From 1 to 160 Hz the data match the 10 kΩ ∥ 0.9 µF model within about 3 % in |Z| and 3° in phase. A fit over that band gives R = 9.73 kΩ, C = 0.890 µF and f_c = 18.4 Hz (nominal 17.7 Hz). Above about 200 Hz the VREF-path filtering on the breakout adds a phase lag that the method does not remove, so the hollow points are not quantitative.
 
 ## Roadmap
 
@@ -185,7 +201,7 @@ Future enhancements:
 - [ ] **Square Wave Voltammetry (SWV)**: Pulsed potential technique for trace analysis
 - [ ] **Wireless data logging**: Add Bluetooth module (e.g., HM-10) for remote monitoring
 - [ ] **Python real-time plotting**: Web-based dashboard using Plotly or Bokeh
-- [ ] **Advanced EIS analysis**: Equivalent circuit fitting and Nyquist plot support
+- [ ] **Advanced EIS analysis**: Equivalent circuit fitting in the plotting tool (a Nyquist plot and R∥C fit are in `docs/bench_2026-12-07/analyze_final.py`)
 - [ ] **Multi-channel support**: Multiplexed measurements for multiple cells
 
 ## How This Was Built
