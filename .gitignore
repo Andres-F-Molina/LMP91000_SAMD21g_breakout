@@ -21,3 +21,7 @@ __pycache__/
 .Python
 env/
 venv/
+
+# Arduino build outputs
+*.bin
+*.uf2

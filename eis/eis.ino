@@ -12,13 +12,14 @@
  *   Pp = z*VREF + G*I(+b),   Pn = z*VREF - G*I(+b)      (phasors of Vout)
  *   z*VREF = (Pp+Pn)/2,      G*I = (Pp-Pn)/2,   Vcell = b*VREF
  *   Z = Vcell / I = G * (b/z) * (Pp+Pn)/(Pp-Pn)
- * The +/- pair cancels DAC gain error, VREF-pin filtering, the zero% feed-through and
- * the DAC->ADC time skew (which otherwise dominates the phase at high frequency), and
- * avoids the 0% bias state, which shows a ~+/-2 uA ripple on this board.
+ * The +/- pair cancels DAC gain error, the zero% feed-through and the DAC->ADC time
+ * skew, and avoids the 0% bias state, which shows a ~+/-2 uA ripple on this board.
+ * Limitation (bench 2026-12-07): the VREF path is low-pass filtered and adds a phase
+ * lag above ~200 Hz (-4 deg at 200 Hz, -8 deg at 400 Hz), so the valid band is 1-160 Hz.
  * Phasors are obtained with a 3-parameter least-squares sine fit (offset, cos, sin) at
  * the known frequency using the real sample timestamps (replaces zero-crossing timing,
  * which never fired). RLOAD (10 Ohm, in series with WE) is subtracted from Re(Z).
-
+ *
  * Amplitude: the old code produced ~3 mV at the cell. Now VREF = 2.4 V + 0.30 V*sin
  * (inside the datasheet 1.5 V..VDD range) with a 24% bias -> 72 mV pk at the cell. If the TIA output clips, the amplitude is
  * halved and the point is repeated (auto-ranging; needed above the RC corner).

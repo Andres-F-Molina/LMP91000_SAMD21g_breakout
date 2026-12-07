@@ -2,11 +2,11 @@
 
 Open-source, low-cost potentiostat firmware for chronoamperometry and electrochemical impedance spectroscopy (EIS) on SAMD21 + LMP91000.
 
-[![Arduino Compile](https://github.com/OWNER/REPO/workflows/Arduino%20Compile/badge.svg)](https://github.com/OWNER/REPO/actions)
+[![Arduino Compile](https://github.com/Andres-F-Molina/LMP91000_SAMD21g_breakout/actions/workflows/arduino-compile.yml/badge.svg)](https://github.com/Andres-F-Molina/LMP91000_SAMD21g_breakout/actions/workflows/arduino-compile.yml)
 
 ## Features
 
-- **Chronoamperometry**: Three-step potential chronoamperometry with configurable voltages and sampling rates
+- **Chronoamperometry**: Multi-step potential chronoamperometry (default 9 bipolar steps, 0…±792 mV) with configurable steps, gain and sampling rate; register readback check and rail guard
 - **Electrochemical Impedance Spectroscopy (EIS)**: Logarithmic frequency sweep (default 1–500 Hz) with |Z| and phase from a least-squares sine fit
 - **Low-cost hardware**: Built on commodity Arduino-compatible SAMD21 and TI LMP91000 potentiostat AFE breakout
 - **Fast ADC sampling**: SAMD21 ADC prescaler DIV32 (48 MHz / 32 = 1.5 MHz, within the 2.1 MHz ADC clock limit) during EIS
@@ -51,7 +51,7 @@ Output format: `CA,t_ms,step,bias_idx,bias_mV,adc_mean,adc_min,adc_max,vout_V,cu
 The LMP91000 has no AC input, so the SAMD21 DAC (A0) drives the LMP91000 **VREF** pin (external reference selected). The cell bias is a fixed fraction of VREF, so a sine on VREF becomes a sine on the cell. Defaults: VREF = 2.4 V + 0.30 V·sin (inside the datasheet 1.5 V–VDD range), bias ±24 % (72 mV pk at the cell), TIA 3.5 kΩ, RLoad 10 Ω, internal zero 50 %, 1–500 Hz at 5 points/decade. At each frequency:
 
 1. **Excitation**: the DAC is refreshed continuously, so VREF is a smooth sine and not a coarse staircase
-2. **Two passes**, at +24 % and −24 % bias with identical timing. The internal zero (50 % of VREF) also moves with VREF, so the TIA output is `Vout = z·VREF + G·I`. The ± pair gives `z·VREF = (Pp+Pn)/2` and `G·I = (Pp−Pn)/2`, so `Z = G·(b/z)·(Pp+Pn)/(Pp−Pn)`. This cancels the zero feed-through, DAC gain error, VREF-pin filtering and DAC→ADC timing skew
+2. **Two passes**, at +24 % and −24 % bias with identical timing. The internal zero (50 % of VREF) also moves with VREF, so the TIA output is `Vout = z·VREF + G·I`. The ± pair gives `z·VREF = (Pp+Pn)/2` and `G·I = (Pp−Pn)/2`, so `Z = G·(b/z)·(Pp+Pn)/(Pp−Pn)`. This cancels the zero feed-through, DAC gain error and DAC→ADC timing skew. The VREF path on this breakout is also low-pass filtered (see *Frequency limits* and *Known limitations*)
 3. **Phasors** come from a 3-parameter least-squares sine fit at the known frequency, using the real sample timestamps. This replaces zero-crossing timing
 4. **Auto-ranging**: if the TIA output gets near a rail, the VREF amplitude is halved and the point is repeated
 5. **RLoad** (10 Ω, in series with WE) is subtracted from Re(Z)
@@ -192,6 +192,16 @@ Settings: VREF = 2.4 V + 0.30 V·sin from A0, ±24 % bias (72 mV pk at the cell)
 ![EIS Nyquist plot](docs/img/eis_nyquist.png)
 
 From 1 to 160 Hz the data match the 10 kΩ ∥ 0.9 µF model within about 3 % in |Z| and 3° in phase. A fit over that band gives R = 9.73 kΩ, C = 0.890 µF and f_c = 18.4 Hz (nominal 17.7 Hz). Above about 200 Hz the VREF-path filtering on the breakout adds a phase lag that the method does not remove, so the hollow points are not quantitative.
+
+> **Hardware photo:** placeholder. A photo of the breakout with the dummy cell still needs to be added (planned: `docs/img/hardware.jpg`).
+
+## Known Limitations
+
+Found during the bench validation on 2026-12-07 (dummy cell 10 kΩ ∥ 0.9 µF):
+
+1. **Low-bias ripple (below ~70 mV)**: at small bias the TIA output carries a fast ripple of about ±1–2 µA, but the averaged current is still right. In the 14 kΩ run the spread within a 32-read burst is about 29 LSB (≈ ±1 µA) at 0 mV, against 6–10 LSB at |bias| ≥ 33 mV. In an earlier 120 kΩ run it was about ±1.6 µA at 0, 33 and 66 mV and disappeared at 132 mV. EIS therefore uses ±24 % bias (≈ ±576 mV DC at 2.4 V VREF; AC on VREF is ±0.30 V → ±72 mV at the cell). The cause (for example CE-amplifier stability with the 0.9 µF capacitor) has not been confirmed.
+2. **Gain/scale error that grows with bias**: the CA error against V/(10 kΩ + 10 Ω) goes from +0.1 % at 33 mV to +1.1 % at 792 mV, probably from the LMP91000 bias divider or the ADC gain. The fitted CA R (9.90 kΩ) and the EIS R (9.73 kΩ) differ by about 1.8 %.
+3. **EIS above ~200 Hz**: the VREF path (A0 → LMP91000 VREF) of this breakout is low-pass filtered (cell amplitude ≈ 50 % at 160 Hz). The ±bias method removes the effect on amplitude but not the extra phase lag: the phase error is −4.4° at 200 Hz and −8.2° at 400 Hz, and |Z| is 25 % low at 400 Hz. Above 500 Hz, with ±50 mV VREF AC, only about 0.7–3 mV reaches the cell and the results are not credible. Quantitative EIS is 1–160 Hz on this board.
 
 ## Roadmap
 

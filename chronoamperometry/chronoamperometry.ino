@@ -2,7 +2,7 @@
  * chronoamperometry.ino - Potential-step chronoamperometry with the LMP91000 on ATSAMD21
  *
  * Bench-validated 2026-12-07 on the LMP91000_SAMD21g breakout with a dummy cell
- * (CE+RE shorted, 10 kOhm || 0.9 uF): see docs/ and README "Measured results".
+ * (CE+RE shorted, 10 kOhm || 0.9 uF): see docs/bench_2026-12-07/ and the README section "Example Output".
  *
  * Fixes vs. the previous version:
  *  - MENB (D5, active LOW) is now configured with setMENB() and driven LOW; before,
