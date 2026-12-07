@@ -17,6 +17,25 @@ except ImportError:
     print("Warning: pyserial not installed. Use --file mode only.", file=sys.stderr)
 
 
+def parse_line(line):
+    """Return numeric values for a data line, or None.
+
+    Firmware rows are tagged: 'CA,t_ms,step,bias_idx,bias_mV,adc_mean,adc_min,adc_max,vout_V,current_uA'
+    -> [bias_mV, current_uA]; 'EIS,freq_Hz,Zmag_ohm,phase_deg,...' -> [freq, |Z|, phase].
+    Untagged all-numeric rows (older firmware / saved CSV) are returned as-is."""
+    parts = line.strip().split(',')
+    try:
+        if parts[0] == 'CA':
+            return [float(parts[4]), float(parts[9])]
+        if parts[0] == 'EIS':
+            return [float(parts[1]), float(parts[2]), float(parts[3])]
+        if len(parts) >= 2:
+            return [float(p) for p in parts]
+    except (ValueError, IndexError):
+        pass
+    return None
+
+
 def read_serial_data(port, baudrate=115200, timeout=30):
     """Read CSV data from serial port until measurement complete"""
     if not SERIAL_AVAILABLE:
@@ -32,17 +51,12 @@ def read_serial_data(port, baudrate=115200, timeout=30):
             line = ser.readline().decode('utf-8', errors='ignore').strip()
             if line:
                 print(line)
-                # Look for CSV data (two or three comma-separated numbers)
-                parts = line.split(',')
-                if len(parts) >= 2:
-                    try:
-                        values = [float(p) for p in parts]
-                        data.append(values)
-                    except ValueError:
-                        pass  # Not a data line
-                
-                # Check for completion messages
-                if "complete" in line.lower() or "finished" in line.lower():
+                values = parse_line(line)
+                if values is not None:
+                    data.append(values)
+
+                # Check for completion messages (CA_DONE / EIS_DONE)
+                if "done" in line.lower() or "complete" in line.lower() or "finished" in line.lower():
                     break
     except KeyboardInterrupt:
         print("\nInterrupted by user")
@@ -60,13 +74,9 @@ def read_file_data(filepath):
             line = line.strip()
             if not line or line.startswith('#'):
                 continue
-            parts = line.split(',')
-            if len(parts) >= 2:
-                try:
-                    values = [float(p) for p in parts]
-                    data.append(values)
-                except ValueError:
-                    pass  # Skip non-numeric lines
+            values = parse_line(line)
+            if values is not None:
+                data.append(values)
     return data
 
 
