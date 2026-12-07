@@ -193,8 +193,6 @@ Settings: VREF = 2.4 V + 0.30 V·sin from A0, ±24 % bias (72 mV pk at the cell)
 
 From 1 to 160 Hz the data match the 10 kΩ ∥ 0.9 µF model within about 3 % in |Z| and 3° in phase. A fit over that band gives R = 9.73 kΩ, C = 0.890 µF and f_c = 18.4 Hz (nominal 17.7 Hz). Above about 200 Hz the VREF-path filtering on the breakout adds a phase lag that the method does not remove, so the hollow points are not quantitative.
 
-> **Hardware photo:** placeholder. A photo of the breakout with the dummy cell still needs to be added (planned: `docs/img/hardware.jpg`).
-
 ## Known Limitations
 
 Found during the bench validation on 2026-12-07 (dummy cell 10 kΩ ∥ 0.9 µF):
